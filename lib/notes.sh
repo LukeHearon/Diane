@@ -7,6 +7,7 @@ TRANSCRIPT_FILE="$CURRENT_DIR/transcriptions.md"
 NOTES_FILE="$CURRENT_DIR/notes.md"
 
 DELETE_TRANSCRIPTIONS=false
+OVERWRITE=false
 
 usage() {
     echo "Usage: Diane notes [flags] [message]"
@@ -23,6 +24,7 @@ usage() {
     echo "  -mc <n>      Max context tokens from previous segment (default: 0, reduces hallucinations)"
     echo "  -o <path>    Output file path (default: notes.md in current directory)"
     echo "  -d           Delete transcriptions.md after notes.md is written"
+    echo "  -f           Overwrite an existing notes.md (errors by default)"
     echo "  -v           Verbose: print Claude's thinking after run completes (requires jq)"
     echo "  -h           Show this help message"
     echo ""
@@ -36,6 +38,7 @@ usage() {
     echo "  Diane notes -m opus -e high \"Focus on the weather data\""
     echo "  Diane notes -w large-v3 \"Speaker has a strong accent\""
     echo "  Diane notes -d"
+    echo "  Diane notes -f"
     exit 0
 }
 
@@ -44,6 +47,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         -o)  NOTES_FILE="$2";            shift 2 ;;
         -d)  DELETE_TRANSCRIPTIONS=true; shift ;;
+        -f)  OVERWRITE=true;             shift ;;
         -v)  DIANE_VERBOSE=true;         shift ;;
         -h)  usage ;;
         -*)  usage ;;
@@ -53,8 +57,8 @@ done
 
 USER_INSTRUCTION="${POSITIONAL[0]}"
 
-if [ -f "$NOTES_FILE" ]; then
-    echo "Error: notes.md already exists in this directory. Remove it first if you want to re-run Diane."
+if [ -f "$NOTES_FILE" ] && [ "$OVERWRITE" = false ]; then
+    echo "Error: notes.md already exists in this directory. Use -f to overwrite, or remove it first."
     exit 1
 fi
 
