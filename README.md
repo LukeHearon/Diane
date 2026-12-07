@@ -17,7 +17,7 @@ Diane currently has two actions: notes and metadata.
 
 Point Diane at a directory and use the "notes" action to organize field notes into a tidy `notes.md`. 
 
-1.  **whisper-dir.sh** runs [whisper.cpp](https://github.com/ggerganov/whisper.cpp) on every audio file in the current directory and concatenates the results into `transcriptions.md`.
+1.  **whisper-dir.sh** transcribes (by default with Cohere Transcribe 2 Nano via [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp); see Transcription models) every audio file in the current directory and concatenates the results into `transcriptions.md`.
     -   By default, whisper-dir skips already-transcribed files
     -   If you add new files to the directory, whisper-dir will append them to an existing `transcriptions.md`
 2.  **Diane** feeds that transcript to Claude with the system prompt in `lib/notes.md` and outputs Diane's work to `notes.md` in the working directory.
@@ -27,10 +27,22 @@ Diane is meant to clean and organize notes, not summarize them — all of the or
 ### `Diane metadata`
 
 
-Or, if you're deploying field recorders, use `Diane metadata` to pull recorder IDs, sites, positions, and other deployment fields from the first few seconds of each file into a `metadata.csv`. Both actions use [whisper.cpp](https://github.com/ggerganov/whisper.cpp) for transcription and Claude Code for the AI step.
+Or, if you're deploying field recorders, use `Diane metadata` to pull recorder IDs, sites, positions, and other deployment fields from the first few seconds of each file into a `metadata.csv`. Both actions use a local transcription model (see Transcription models) and Claude Code for the AI step.
 
 1.  **whisper-snip.sh** trims the first N seconds (default: 120) from each audio file, transcribes each snip, and concatenates the results into `metadata_transcriptions.md`.
 2.  **Diane** feeds that transcript to Claude with the system prompt in `lib/metadata.md`, writing the result to `metadata.csv`.
+
+## Transcription models
+
+Pick a model with `-w <model>` on `Diane`, or `-m <model>` on `whisper-dir` and `whisper-snip`.
+
+| Model | Backend | Notes |
+|---|---|---|
+| `cohere-nano` (default) | transcribe.cpp | Cohere Transcribe 2 Nano, Q8_0. About 50× real time on an M1. |
+| `cohere` | transcribe.cpp | Cohere Transcribe 2 (2B), Q8_0. About 19× real time on an M1, best accuracy. |
+| any whisper.cpp model, e.g. `large-v3-turbo` | whisper.cpp | About 9× real time on an M1. |
+
+Cohere models keep fillers ("um", "uh") and are forced to English (set `COHERE_LANGUAGE` to change). The whisper-only options `-mc`, `-t` and the `whisper-snip` prompt hint are ignored for Cohere models.
 
 ## Command hierarchy
 
@@ -46,14 +58,27 @@ macOS only. The scripts use `/bin/zsh` and have not been tested on Linux or Wind
 
 ## Requirements
 
--   [whisper.cpp](https://github.com/ggerganov/whisper.cpp) built locally
+-   [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) built locally with the Cohere Transcribe 2 GGUFs (default models)
+-   [whisper.cpp](https://github.com/ggerganov/whisper.cpp) built locally (optional; only for whisper models)
 -   [Claude Code CLI](https://github.com/anthropics/claude-code) installed and authenticated
--   [ffmpeg](https://ffmpeg.org/) (required for `Diane metadata` only)
+-   [ffmpeg](https://ffmpeg.org/) (required for Cohere models and `Diane metadata`)
 -   [jq](https://jqlang.org/) (required for `-v` verbose mode only)
 
 ## Setup
 
-**1. Build whisper.cpp and download a model**
+**1a. Build transcribe.cpp and download the Cohere models**
+
+``` bash
+git clone https://github.com/handy-computer/transcribe.cpp
+cd transcribe.cpp
+cmake -B build && cmake --build build -j
+for n in cohere-transcribe-2.0-nano cohere-transcribe-2.0; do
+  mkdir -p models/$n
+  curl -L -o models/$n/$n-Q8_0.gguf https://huggingface.co/handy-computer/$n-gguf/resolve/main/$n-Q8_0.gguf
+done
+```
+
+**1b. (Optional) Build whisper.cpp and download a model**
 
 ``` bash
 git clone https://github.com/ggerganov/whisper.cpp
@@ -64,7 +89,7 @@ bash models/download-ggml-model.sh medium.en
 
 **2. Configure Diane**
 
-[config.txt](config.txt) points to your whisper-cli binary and whisper model directory. Edit this file to point to your whisper installation.
+[config.txt](config.txt) points to your transcribe-cli binary, the Cohere model directory, and (optionally) your whisper-cli binary and whisper model directory. Edit this file to match your installation.
 
 **3. Put the scripts on your PATH**
 

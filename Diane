@@ -10,10 +10,12 @@ fi
 
 export WHISPER_BIN="${WHISPER_BIN:-$HOME/Tools/whisper.cpp/build/bin/whisper-cli}"
 export WHISPER_MODEL_DIR="${WHISPER_MODEL_DIR:-$HOME/Tools/whisper.cpp/models}"
+export TRANSCRIBE_BIN="${TRANSCRIBE_BIN:-$HOME/Tools/transcribe.cpp/build/bin/transcribe-cli}"
+export TRANSCRIBE_MODEL_DIR="${TRANSCRIBE_MODEL_DIR:-$HOME/Tools/transcribe.cpp/models}"
 
 export DIANE_MODEL="sonnet"
 export DIANE_EFFORT="medium"
-export DIANE_WHISPER_MODEL="large-v3-turbo"
+export DIANE_WHISPER_MODEL="cohere-nano"
 export DIANE_WHISPER_MAX_CONTEXT=""
 export DIANE_VERBOSE="${DIANE_VERBOSE:-false}"
 
@@ -23,14 +25,16 @@ usage() {
     echo "Actions:"
     echo "  notes      Transcribe audio files and organize into notes.md"
     echo "  metadata   Extract recorder deployment metadata into metadata.csv"
+    echo "  heads      Print the opening lines of each transcript in a directory"
+    echo "  sort       Move audio files (and their sidecar transcripts) into a folder"
     echo ""
     echo "Shared flags (available for all actions):"
     echo "  -m <model>   Claude model to use (default: sonnet)"
     echo "               Aliases: sonnet, opus, haiku"
     echo "               Full IDs: claude-sonnet-4-6, claude-opus-4-7, etc."
     echo "  -e <level>   Thinking effort: low, medium, high, xhigh, max (default: medium)"
-    echo "  -w <model>   Whisper model to use (default: large-v3-turbo)"
-    echo "  -mc <n>      Max context tokens from previous segment (default: 0)"
+    echo "  -w <model>   Transcription model: cohere-nano (default), cohere, or a whisper.cpp model name"
+    echo "  -mc <n>      Max context tokens from previous segment (whisper models only; default: 0)"
     echo "  -v           Verbose: print Claude's thinking after run completes (requires jq)"
     echo ""
     echo "Run 'Diane notes -h' or 'Diane metadata -h' for action-specific flags."
@@ -54,8 +58,14 @@ done
 
 case "$ACTION" in
     -h|--help|help|"") usage ;;
-    notes|metadata) ;;
+    notes|metadata|heads|sort) ;;
     *) echo "Unknown action: $ACTION"; usage ;;
+esac
+
+# heads and sort don't transcribe, so they skip the whisper checks below.
+case "$ACTION" in
+    heads) exec "$DIANE_DIR/lib/heads.sh" "${REMAINING[@]}" ;;
+    sort)  exec "$DIANE_DIR/lib/sort.sh"  "${REMAINING[@]}" ;;
 esac
 
 # Skip validation if just showing action help
@@ -65,17 +75,8 @@ for arg in "${REMAINING[@]}"; do
 done
 
 if [ "$WANT_HELP" = false ]; then
-    if [ ! -f "$WHISPER_BIN" ]; then
-        echo "Error: whisper-cli not found at $WHISPER_BIN"
-        exit 1
-    fi
-    if [ ! -f "$WHISPER_MODEL_DIR/ggml-${DIANE_WHISPER_MODEL}.bin" ]; then
-        echo "Error: Whisper model '$DIANE_WHISPER_MODEL' not found. Available models:"
-        for f in "$WHISPER_MODEL_DIR"/ggml-*.bin; do
-            [ -f "$f" ] && echo "  ${f##*/ggml-}" | sed 's/\.bin$//'
-        done
-        exit 1
-    fi
+    source "$DIANE_DIR/lib/transcribe.sh"
+    check_transcribe_model "$DIANE_WHISPER_MODEL" || exit 1
 fi
 
 case "$ACTION" in

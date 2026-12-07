@@ -1,28 +1,39 @@
 #!/usr/bin/env bash
 
-WHISPER_BIN="${WHISPER_BIN:-$HOME/Tools/whisper.cpp/build/bin/whisper-cli}"
-MODEL_DIR="${WHISPER_MODEL_DIR:-$HOME/Tools/whisper.cpp/models}"
-MODEL="${WHISPER_DEFAULT_MODEL:-large-v3-turbo}"
+# Resolve symlinks so lib/ is found when this script is linked onto PATH.
+_src="${BASH_SOURCE[0]}"
+while [ -L "$_src" ]; do
+    _d="$(cd "$(dirname "$_src")" && pwd)"; _src="$(readlink "$_src")"
+    [[ "$_src" != /* ]] && _src="$_d/$_src"
+done
+# shellcheck source=lib/transcribe.sh
+source "$(cd "$(dirname "$_src")" && pwd)/lib/transcribe.sh"
+
+MODEL="${WHISPER_DEFAULT_MODEL:-$DEFAULT_TRANSCRIBE_MODEL}"
 SNIP_SECONDS=120
 OVERWRITE=false
 OUTPUT_FILE=""
 MAX_CONTEXT=0
 FIRST_FILE=false
+LOW_PRIORITY=false
+PER_FILE=false
 TS_PATTERN='[0-9]{6}_[0-9]{4}'
 
 usage() {
     echo "Usage: whisper-snip [options] [prompt] [input_dir]"
-    echo "  -m <model>     Model name (default: large-v3-turbo)"
+    echo "  -m <model>     Model: cohere-nano (default), cohere, or a whisper.cpp model name (e.g. large-v3-turbo)"
     echo "  -o <file>      Output file path (default: <input_dir>/transcriptions.md)"
     echo "  -s <seconds>   Snip duration in seconds (default: 120)"
-    echo "  -mc <n>        Max context tokens from previous segment (default: 0, reduces hallucinations)"
+    echo "  -mc <n>        Max context tokens from previous segment (whisper models only; default: 0, reduces hallucinations)"
     echo "  -w             Overwrite existing transcripts (skips them by default)"
     echo "  -ff            First-file mode: only transcribe the chronologically first file per directory"
+    echo "  -n             Low priority: run whisper-cli in the background (taskpolicy -b)"
+    echo "  -p             Per-file mode: write foo.mp3's transcript to foo.md instead of concatenating"
     echo "  -tp <pattern>  ERE pattern to extract timestamp from filename (default: '[0-9]{6}_[0-9]{4}')"
     echo "                 The pattern is matched anywhere in the filename stem; surrounding clutter is ignored."
     echo "                 Matched strings are compared lexicographically, so zero-padded formats work naturally."
     echo ""
-    echo "  prompt         Optional hint for whisper (e.g. 'voice memos from the Diel Drivers experiment')"
+    echo "  prompt         Optional hint for whisper models (ignored by cohere models)"
     echo "  input_dir      Directory to search (default: current directory)"
     exit 1
 }
@@ -36,6 +47,8 @@ while [[ $# -gt 0 ]]; do
         -mc) MAX_CONTEXT="$2";  shift 2 ;;
         -w)  OVERWRITE=true;    shift ;;
         -ff) FIRST_FILE=true;   shift ;;
+        -n)  LOW_PRIORITY=true; shift ;;
+        -p)  PER_FILE=true;    shift ;;
         -tp) TS_PATTERN="$2";   shift 2 ;;
         -*)  usage ;;
         *)   POSITIONAL+=("$1"); shift ;;
@@ -56,20 +69,19 @@ if [ ! -d "$INPUT_DIR" ]; then
     exit 1
 fi
 
-OUTPUT_FILE="${OUTPUT_FILE:-$INPUT_DIR/transcriptions_snip.md}"
-MODEL_PATH="$MODEL_DIR/ggml-${MODEL}.bin"
-
-if [ ! -f "$WHISPER_BIN" ]; then
-    echo "Error: whisper-cli not found at $WHISPER_BIN"
+if [ "$PER_FILE" = true ] && [ -n "$OUTPUT_FILE" ]; then
+    echo "Error: -o is not compatible with -p (per-file mode)"
     exit 1
 fi
 
-if [ ! -f "$MODEL_PATH" ]; then
-    echo "Error: Model '$MODEL' not found. Available models:"
-    for f in "$MODEL_DIR"/ggml-*.bin; do
-        [ -f "$f" ] && echo "  ${f##*/ggml-}" | sed 's/\.bin$//'
-    done
-    exit 1
+OUTPUT_FILE="${OUTPUT_FILE:-$INPUT_DIR/transcriptions_snip.md}"
+MODEL_PATH="$WHISPER_MODEL_DIR/ggml-${MODEL}.bin"
+USE_COHERE=false
+is_cohere_model "$MODEL" && USE_COHERE=true
+
+check_transcribe_model "$MODEL" || exit 1
+if [ "$USE_COHERE" = true ] && [ -n "$WHISPER_PROMPT" ]; then
+    echo "Note: the prompt hint is ignored by cohere models."
 fi
 
 # Extract timestamp token from a filename using an ERE pattern.
@@ -87,7 +99,7 @@ is_readable_audio() {
 }
 
 # Find all mp3/wav files recursively
-mapfile -t files < <(find "$INPUT_DIR" -type f \( -iname "*.mp3" -o -iname "*.wav" \) -not -iname "*_snip.wav" | sort)
+mapfile -t files < <(find "$INPUT_DIR" -type f \( -iname "*.mp3" -o -iname "*.wav" \) -not -iname "*_snip.wav" -not -name "._*" | sort)
 
 SMALL_FILE_BYTES=10240         # 10 KB — skip as too-small to be a real recording
 ALSO_NEXT_BYTES=$((10*1024*1024))  # 10 MB — also snip next file when selected file is under this
@@ -157,10 +169,19 @@ if [ "$FIRST_FILE" = true ]; then
     unset IFS
 fi
 
+WHISPER_RUN=()
+if [ "$LOW_PRIORITY" = true ]; then
+    if command -v taskpolicy >/dev/null 2>&1; then
+        WHISPER_RUN=(taskpolicy -b)
+    else
+        echo "Warning: taskpolicy not found; running at normal priority."
+    fi
+fi
+
 total=${#files[@]}
 count=0
 
-if [ "$OVERWRITE" = true ]; then
+if [ "$PER_FILE" = false ] && [ "$OVERWRITE" = true ]; then
     > "$OUTPUT_FILE"
 fi
 
@@ -170,9 +191,17 @@ for f in "${files[@]}"; do
     rel_path="${f#$INPUT_DIR/}"
     snip_path="${f%.*}_snip.wav"
 
-    if [ "$OVERWRITE" = false ] && [ -f "$OUTPUT_FILE" ] && grep -qF "# $rel_path" "$OUTPUT_FILE"; then
-        echo "[$count/$total] Skipping (already transcribed): $rel_path"
-        continue
+    if [ "$PER_FILE" = true ]; then
+        dest="${f%.*}.md"
+        if [ "$OVERWRITE" = false ] && [ -s "$dest" ]; then
+            echo "[$count/$total] Skipping (already transcribed): $rel_path"
+            continue
+        fi
+    else
+        if [ "$OVERWRITE" = false ] && [ -f "$OUTPUT_FILE" ] && grep -qF "# $rel_path" "$OUTPUT_FILE"; then
+            echo "[$count/$total] Skipping (already transcribed): $rel_path"
+            continue
+        fi
     fi
 
     echo "[$count/$total] Snipping + transcribing: $rel_path"
@@ -187,13 +216,17 @@ for f in "${files[@]}"; do
         continue
     fi
 
-    # Run whisper, strip timestamps and non-speech tokens
-    prompt_arg=()
-    [ -n "$WHISPER_PROMPT" ] && prompt_arg=(--prompt "$WHISPER_PROMPT")
-    transcript=$("$WHISPER_BIN" -m "$MODEL_PATH" -f "$snip_path" -mc "$MAX_CONTEXT" "${prompt_arg[@]}" 2>/dev/null \
-        | sed 's/\[[0-9:\.]* --> [0-9:\.]*\][[:space:]]*//' \
-        | sed '/^[[:space:]]*[\[\(*]/d' \
-        | sed '/^[[:space:]]*$/d')
+    if [ "$USE_COHERE" = true ]; then
+        transcript=$(cohere_transcribe "$MODEL" "$snip_path" "${WHISPER_RUN[@]}" | sed '/^[[:space:]]*$/d')
+    else
+        # Run whisper, strip timestamps and non-speech tokens
+        prompt_arg=()
+        [ -n "$WHISPER_PROMPT" ] && prompt_arg=(--prompt "$WHISPER_PROMPT")
+        transcript=$("${WHISPER_RUN[@]}" "$WHISPER_BIN" -m "$MODEL_PATH" -f "$snip_path" -mc "$MAX_CONTEXT" "${prompt_arg[@]}" 2>/dev/null \
+            | sed 's/\[[0-9:\.]* --> [0-9:\.]*\][[:space:]]*//' \
+            | sed '/^[[:space:]]*[\[\(*]/d' \
+            | sed '/^[[:space:]]*$/d')
+    fi
 
     # Delete the snip wav
     rm -f "$snip_path"
@@ -202,22 +235,34 @@ for f in "${files[@]}"; do
     stripped=$(echo "$transcript" | sed '/^[[:space:]]*[\[\(]/d' | tr -d '[:space:]')
     if [ -z "$stripped" ]; then
         echo "  No speech detected"
-        echo "# $rel_path" >> "$OUTPUT_FILE"
-        echo "" >> "$OUTPUT_FILE"
-        echo "[no speech detected]" >> "$OUTPUT_FILE"
-        echo "" >> "$OUTPUT_FILE"
-        echo "---" >> "$OUTPUT_FILE"
-        echo "" >> "$OUTPUT_FILE"
+        if [ "$PER_FILE" = true ]; then
+            printf '%s\n' "[no speech detected]" > "$dest"
+        else
+            echo "# $rel_path" >> "$OUTPUT_FILE"
+            echo "" >> "$OUTPUT_FILE"
+            echo "[no speech detected]" >> "$OUTPUT_FILE"
+            echo "" >> "$OUTPUT_FILE"
+            echo "---" >> "$OUTPUT_FILE"
+            echo "" >> "$OUTPUT_FILE"
+        fi
         continue
     fi
 
-    # Append to output
-    echo "# $rel_path" >> "$OUTPUT_FILE"
-    echo "" >> "$OUTPUT_FILE"
-    echo "$transcript" >> "$OUTPUT_FILE"
-    echo "" >> "$OUTPUT_FILE"
-    echo "---" >> "$OUTPUT_FILE"
-    echo "" >> "$OUTPUT_FILE"
+    # Write to output
+    if [ "$PER_FILE" = true ]; then
+        printf '%s\n' "$transcript" > "$dest"
+    else
+        echo "# $rel_path" >> "$OUTPUT_FILE"
+        echo "" >> "$OUTPUT_FILE"
+        echo "$transcript" >> "$OUTPUT_FILE"
+        echo "" >> "$OUTPUT_FILE"
+        echo "---" >> "$OUTPUT_FILE"
+        echo "" >> "$OUTPUT_FILE"
+    fi
 done
 
-echo "Done. Output: $OUTPUT_FILE"
+if [ "$PER_FILE" = true ]; then
+    echo "Done. Wrote one .md file per input, alongside each source file."
+else
+    echo "Done. Output: $OUTPUT_FILE"
+fi

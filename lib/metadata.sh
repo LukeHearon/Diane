@@ -22,7 +22,7 @@ usage() {
     echo "                Aliases: sonnet, opus, haiku"
     echo "                Full IDs: claude-sonnet-4-6, claude-opus-4-7, etc."
     echo "  -e <level>    Thinking effort: low, medium, high, xhigh, max (default: medium)"
-    echo "  -w <model>    Whisper model to use (default: large-v3-turbo)"
+    echo "  -w <model>    Whisper model to use (default: cohere-nano; or cohere, or a whisper.cpp model)"
     echo "                Examples: tiny.en, base.en, small.en, medium.en, large-v3"
     echo "  -s <seconds>  Audio snip duration in seconds (default: 120)"
     echo "  -wp <prompt>  Transcription hint passed to whisper"
@@ -61,7 +61,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-USER_INSTRUCTION="${POSITIONAL[0]}"
+USER_INSTRUCTION="${POSITIONAL[1]}"
 
 if [ -f "$OUTPUT_FILE" ]; then
     echo "Error: metadata.csv already exists in this directory. Remove it first if you want to re-run Diane."

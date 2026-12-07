@@ -4,3 +4,9 @@ WHISPER_BIN="$HOME/Tools/whisper.cpp/build/bin/whisper-cli"
 # Directory containing ggml model files
 WHISPER_MODEL_DIR="$HOME/Tools/whisper.cpp/models"
 
+
+# Path to the transcribe.cpp CLI (runs the Cohere models; the default backend)
+TRANSCRIBE_BIN="$HOME/Tools/transcribe.cpp/build/bin/transcribe-cli"
+
+# Directory containing the Cohere GGUF folders (cohere-transcribe-2.0-nano/, cohere-transcribe-2.0/)
+TRANSCRIBE_MODEL_DIR="$HOME/Tools/transcribe.cpp/models"

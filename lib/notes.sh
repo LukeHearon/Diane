@@ -8,6 +8,7 @@ NOTES_FILE="$CURRENT_DIR/notes.md"
 
 DELETE_TRANSCRIPTIONS=false
 OVERWRITE=false
+ALL_MODE=false
 
 usage() {
     echo "Usage: Diane notes [flags] [message]"
@@ -19,12 +20,14 @@ usage() {
     echo "               Aliases: sonnet, opus, haiku"
     echo "               Full IDs: claude-sonnet-4-6, claude-opus-4-7, etc."
     echo "  -e <level>   Thinking effort: low, medium, high, xhigh, max (default: medium)"
-    echo "  -w <model>   Whisper model to use (default: large-v3-turbo)"
+    echo "  -w <model>   Whisper model to use (default: cohere-nano; or cohere, or a whisper.cpp model)"
     echo "               Examples: tiny.en, base.en, small.en, medium.en, large-v3"
     echo "  -mc <n>      Max context tokens from previous segment (default: 0, reduces hallucinations)"
     echo "  -o <path>    Output file path (default: notes.md in current directory)"
     echo "  -d           Delete transcriptions.md after notes.md is written"
     echo "  -f           Overwrite an existing notes.md (errors by default)"
+    echo "  -a           All mode: recurse from the current directory and run in every"
+    echo "               folder that has audio files but no notes.md yet."
     echo "  -v           Verbose: print Claude's thinking after run completes (requires jq)"
     echo "  -h           Show this help message"
     echo ""
@@ -33,6 +36,7 @@ usage() {
     echo ""
     echo "Examples:"
     echo "  Diane notes"
+    echo "  Diane notes -a"
     echo "  Diane notes \"This is a one-off recording — write it up as a numbered protocol\""
     echo "  Diane notes -e high"
     echo "  Diane notes -m opus -e high \"Focus on the weather data\""
@@ -43,19 +47,54 @@ usage() {
 }
 
 POSITIONAL=()
+FORWARD=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -o)  NOTES_FILE="$2";            shift 2 ;;
-        -d)  DELETE_TRANSCRIPTIONS=true; shift ;;
-        -f)  OVERWRITE=true;             shift ;;
-        -v)  DIANE_VERBOSE=true;         shift ;;
+        -o)  NOTES_FILE="$2";            FORWARD+=("$1" "$2"); shift 2 ;;
+        -d)  DELETE_TRANSCRIPTIONS=true; FORWARD+=("$1");      shift ;;
+        -f)  OVERWRITE=true;             FORWARD+=("$1");      shift ;;
+        -v)  DIANE_VERBOSE=true;         FORWARD+=("$1");      shift ;;
+        -a)  ALL_MODE=true;                                    shift ;;
         -h)  usage ;;
         -*)  usage ;;
-        *)   POSITIONAL+=("$1"); shift ;;
+        *)   POSITIONAL+=("$1"); FORWARD+=("$1"); shift ;;
     esac
 done
 
-USER_INSTRUCTION="${POSITIONAL[0]}"
+USER_INSTRUCTION="${POSITIONAL[1]}"
+
+# All mode: find every folder under cwd holding audio but no notes.md, and run there.
+if [ "$ALL_MODE" = true ]; then
+    AUDIO_EXTS=(aac aif aiff caf flac m4a mp2 mp3 mp4 opus tta wav wma wv)
+    FIND_ARGS=()
+    for ext in "${AUDIO_EXTS[@]}"; do
+        FIND_ARGS+=(-o -name "*.$ext")
+    done
+    FIND_ARGS=("${FIND_ARGS[@]:1}")
+
+    TARGETS=()
+    while IFS= read -r d; do
+        [ -f "$d/notes.md" ] && continue
+        TARGETS+=("$d")
+    done < <(find "$CURRENT_DIR" \( "${FIND_ARGS[@]}" \) -type f -print0 \
+             | xargs -0 -n1 dirname | sort -u)
+
+    if [ ${#TARGETS[@]} -eq 0 ]; then
+        echo "Nothing to do — every folder with audio already has a notes.md."
+        exit 0
+    fi
+
+    echo "Folders needing notes: ${#TARGETS[@]}"
+    for d in "${TARGETS[@]}"; do echo "  ${d#$CURRENT_DIR/}"; done
+    echo ""
+
+    for d in "${TARGETS[@]}"; do
+        echo "=== ${d#$CURRENT_DIR/} ==="
+        ( cd "$d" && "$0" "${FORWARD[@]}" ) || exit 1
+        echo ""
+    done
+    exit 0
+fi
 
 if [ -f "$NOTES_FILE" ] && [ "$OVERWRITE" = false ]; then
     echo "Error: notes.md already exists in this directory. Use -f to overwrite, or remove it first."

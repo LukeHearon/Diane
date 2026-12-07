@@ -3,3 +3,5 @@
 *.html
 *_files/
 .local/
+client_secret.json
+.secrets/
